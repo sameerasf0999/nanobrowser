@@ -1,7 +1,6 @@
 import { mkdir } from 'node:fs/promises';
 import { resolve } from 'node:path';
 import { defineConfig } from 'wxt';
-import react from '@vitejs/plugin-react-swc';
 import tailwindcss from 'tailwindcss';
 import autoprefixer from 'autoprefixer';
 import { permissionLists } from './src/ui/manifest-permissions';
@@ -53,7 +52,6 @@ export default defineConfig({
     },
   },
   vite: env => ({
-    plugins: [react()],
     resolve: {
       alias: {
         // puppeteer-core 25 imports @puppeteer/browsers for the `channel` option, which is never used here.
