@@ -18,6 +18,51 @@ import { CloseIcon, FileIcon, MicIcon, PlusIcon, SendIcon, StarIcon, StopIcon } 
 
 type VoicePhase = 'idle' | 'starting' | 'recording';
 
+interface SpeechRecognitionAlternativeLike {
+  transcript: string;
+}
+
+interface SpeechRecognitionResultLike {
+  readonly isFinal: boolean;
+  readonly length: number;
+  [index: number]: SpeechRecognitionAlternativeLike;
+}
+
+interface SpeechRecognitionEventLike {
+  readonly resultIndex: number;
+  readonly results: ArrayLike<SpeechRecognitionResultLike>;
+}
+
+interface SpeechRecognitionErrorEventLike {
+  readonly error: string;
+}
+
+interface SpeechRecognitionLike {
+  lang: string;
+  continuous: boolean;
+  interimResults: boolean;
+  maxAlternatives: number;
+  onstart: (() => void) | null;
+  onresult: ((event: SpeechRecognitionEventLike) => void) | null;
+  onerror: ((event: SpeechRecognitionErrorEventLike) => void) | null;
+  onend: (() => void) | null;
+  start: () => void;
+  stop: () => void;
+}
+
+interface SpeechRecognitionConstructor {
+  new (): SpeechRecognitionLike;
+}
+
+interface SpeechRecognitionWindow extends Window {
+  SpeechRecognition?: SpeechRecognitionConstructor;
+  webkitSpeechRecognition?: SpeechRecognitionConstructor;
+}
+
+function errorMessage(error: unknown): string {
+  return error instanceof Error ? error.message : String(error);
+}
+
 export type { ModelChoice };
 
 /** A file attached in the composer, already written to the blob store. */
@@ -172,7 +217,6 @@ export function Composer({
   onAttach,
   onScreenshot,
   onRemoveFile,
-  transcribe,
   onOpenSettings,
   quotes = [],
   onRemoveQuote,
@@ -241,7 +285,7 @@ export function Composer({
   };
   // Chrome's built-in Web Speech API streams interim/final text directly into the composer.
   // It avoids recording a complete clip and sending it to a remote transcription model.
-  const recognition = useRef<any>(null);
+  const recognition = useRef<SpeechRecognitionLike | null>(null);
   const silenceTimer = useRef<ReturnType<typeof setTimeout> | null>(null);
   const finalTranscript = useRef('');
   const interimTranscript = useRef('');
@@ -313,7 +357,8 @@ export function Composer({
 
   const startRecording = async (): Promise<void> => {
     if (phase.current !== 'idle') return;
-    const SpeechRecognitionCtor = (window as any).SpeechRecognition || (window as any).webkitSpeechRecognition;
+    const speechWindow = window as SpeechRecognitionWindow;
+    const SpeechRecognitionCtor = speechWindow.SpeechRecognition || speechWindow.webkitSpeechRecognition;
     if (!SpeechRecognitionCtor) {
       setVoiceNotice({
         title: 'composer.voiceCannotRecordTitle',
@@ -336,7 +381,7 @@ export function Composer({
       instance.onstart = () => {
         if (alive.current && recognition.current === instance) setPhase('recording');
       };
-      instance.onresult = (event: any) => {
+      instance.onresult = (event: SpeechRecognitionEventLike) => {
         if (!alive.current || recognition.current !== instance) return;
         let interim = '';
         for (let i = event.resultIndex; i < event.results.length; i += 1) {
@@ -348,7 +393,7 @@ export function Composer({
         appendTranscript(interim);
         if ((finalTranscript.current + interim).trim()) scheduleAutoSend();
       };
-      instance.onerror = (event: any) => {
+      instance.onerror = (event: SpeechRecognitionErrorEventLike) => {
         if (!alive.current || recognition.current !== instance) return;
         if (event.error !== 'no-speech' && event.error !== 'aborted') {
           setVoiceNotice({ title: 'composer.voiceErrorTitle', text: `Speech recognition error: ${event.error}` });
@@ -371,7 +416,7 @@ export function Composer({
     } catch (error) {
       recognition.current = null;
       setPhase('idle');
-      setVoiceNotice({ title: 'composer.voiceCannotRecordTitle', text: (error as Error).message || String(error) });
+      setVoiceNotice({ title: 'composer.voiceCannotRecordTitle', text: errorMessage(error) });
     }
   };
 
