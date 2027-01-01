@@ -14,7 +14,7 @@ import { ModeMenu } from '@src/ui/mode-menu';
 import { ModelMenu } from './ModelMenu';
 import type { ModelChoice } from './ModelMenu';
 import type { ReasoningEffort } from '@src/llm/catalogue';
-import { CloseIcon, FileIcon, MicIcon, PlusIcon, SendIcon, SpinnerIcon, StarIcon, StopIcon } from '@src/ui/icons';
+import { CloseIcon, FileIcon, MicIcon, PlusIcon, SendIcon, StarIcon, StopIcon } from '@src/ui/icons';
 
 type VoicePhase = 'idle' | 'starting' | 'recording';
 
@@ -233,7 +233,6 @@ export function Composer({
     text: string;
     settings?: 'providers' | 'permissions';
   } | null>(null);
-  const [seconds, setSeconds] = useState(0);
   // The phase is also kept in a ref, so a second press before the microphone opens is seen at once.
   const phase = useRef<VoicePhase>('idle');
   const setPhase = (next: VoicePhase) => {
@@ -615,13 +614,7 @@ export function Composer({
             onReasoning={next => onReasoning?.(next)}
           />
           <span className="flex-1" />
-          {transcribe !== undefined || true ? (
-            <>
-              {voice === 'recording' ? (
-                <span className="shrink-0 text-xs tabular-nums text-red-600 dark:text-red-300" aria-hidden="true">
-                  {Math.floor(seconds / 60)}:{String(seconds % 60).padStart(2, '0')}
-                </span>
-              ) : null}
+          <>
               <button
                 type="button"
                 aria-label={t(
@@ -640,8 +633,7 @@ export function Composer({
                 onClick={pressMic}>
                 <MicIcon size={17} />
               </button>
-            </>
-          ) : null}
+          </>
           {active ? (
             <button
               type="button"
