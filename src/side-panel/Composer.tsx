@@ -245,6 +245,7 @@ export function Composer({
   const recognition = useRef<any>(null);
   const silenceTimer = useRef<ReturnType<typeof setTimeout> | null>(null);
   const finalTranscript = useRef('');
+  const interimTranscript = useRef('');
   const baseText = useRef('');
   const alive = useRef(true);
   const clearSilenceTimer = () => {
@@ -280,13 +281,14 @@ export function Composer({
   };
 
   const appendTranscript = (interim = '') => {
-    const spoken = [finalTranscript.current.trim(), interim.trim()].filter(Boolean).join(' ');
+    interimTranscript.current = interim.trim();
+    const spoken = [finalTranscript.current.trim(), interimTranscript.current].filter(Boolean).join(' ');
     setText([baseText.current.trimEnd(), spoken].filter(Boolean).join(baseText.current.trim() ? ' ' : ''));
   };
 
   const autoSendVoice = () => {
     clearSilenceTimer();
-    const spoken = finalTranscript.current.trim();
+    const spoken = [finalTranscript.current.trim(), interimTranscript.current.trim()].filter(Boolean).join(' ');
     const message = [baseText.current.trim(), spoken].filter(Boolean).join(baseText.current.trim() ? ' ' : '');
     stopLiveRecognition();
     if (message.trim() && model) {
@@ -311,6 +313,7 @@ export function Composer({
     }
     setVoiceNotice(null);
     finalTranscript.current = '';
+    interimTranscript.current = '';
     baseText.current = text;
     setPhase('starting');
     try {
@@ -612,7 +615,7 @@ export function Composer({
             onReasoning={next => onReasoning?.(next)}
           />
           <span className="flex-1" />
-          {true ? (
+          {transcribe !== undefined || true ? (
             <>
               {voice === 'recording' ? (
                 <span className="shrink-0 text-xs tabular-nums text-red-600 dark:text-red-300" aria-hidden="true">
@@ -630,9 +633,7 @@ export function Composer({
                 title={t(
                   voice === 'recording'
                     ? 'composer.voiceStop'
-                    : voice === 'transcribing'
-                      ? 'composer.voiceTranscribing'
-                      : 'composer.voice',
+                    : 'composer.voice',
                 )}
                 disabled={noModel}
                 className={`flex size-7 shrink-0 items-center justify-center rounded-lg transition-colors disabled:opacity-40 disabled:hover:bg-transparent ${voice === 'recording' ? 'animate-pulse bg-red-50 text-red-600 dark:bg-red-950 dark:text-red-300' : 'text-nb-muted hover:bg-nb-surface hover:text-nb-fg'}`}
