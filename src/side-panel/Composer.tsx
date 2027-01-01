@@ -4,7 +4,6 @@
 import { useEffect, useRef, useState } from 'react';
 import type { ModelRef, PermissionMode } from '@src/store/types';
 import type { AttachmentRef } from '@src/ui/protocol';
-import { Recorder, toWav } from '@src/ui/voice';
 import { t } from '@src/ui/i18n';
 import type { MessageKey } from '@src/ui/i18n';
 import type { SavedShortcut } from '@src/store/shortcuts';
@@ -15,9 +14,54 @@ import { ModeMenu } from '@src/ui/mode-menu';
 import { ModelMenu } from './ModelMenu';
 import type { ModelChoice } from './ModelMenu';
 import type { ReasoningEffort } from '@src/llm/catalogue';
-import { CloseIcon, FileIcon, MicIcon, PlusIcon, SendIcon, SpinnerIcon, StarIcon, StopIcon } from '@src/ui/icons';
+import { CloseIcon, FileIcon, MicIcon, PlusIcon, SendIcon, StarIcon, StopIcon } from '@src/ui/icons';
 
-type VoicePhase = 'idle' | 'starting' | 'recording' | 'transcribing';
+type VoicePhase = 'idle' | 'starting' | 'recording';
+
+interface SpeechRecognitionAlternativeLike {
+  transcript: string;
+}
+
+interface SpeechRecognitionResultLike {
+  readonly isFinal: boolean;
+  readonly length: number;
+  [index: number]: SpeechRecognitionAlternativeLike;
+}
+
+interface SpeechRecognitionEventLike {
+  readonly resultIndex: number;
+  readonly results: ArrayLike<SpeechRecognitionResultLike>;
+}
+
+interface SpeechRecognitionErrorEventLike {
+  readonly error: string;
+}
+
+interface SpeechRecognitionLike {
+  lang: string;
+  continuous: boolean;
+  interimResults: boolean;
+  maxAlternatives: number;
+  onstart: (() => void) | null;
+  onresult: ((event: SpeechRecognitionEventLike) => void) | null;
+  onerror: ((event: SpeechRecognitionErrorEventLike) => void) | null;
+  onend: (() => void) | null;
+  start: () => void;
+  stop: () => void;
+}
+
+interface SpeechRecognitionConstructor {
+  new (): SpeechRecognitionLike;
+}
+
+interface SpeechRecognitionWindow extends Window {
+  SpeechRecognition?: SpeechRecognitionConstructor;
+  webkitSpeechRecognition?: SpeechRecognitionConstructor;
+}
+
+function errorMessage(error: unknown): string {
+  return error instanceof Error ? error.message : String(error);
+}
 
 export type { ModelChoice };
 
@@ -173,7 +217,6 @@ export function Composer({
   onAttach,
   onScreenshot,
   onRemoveFile,
-  transcribe,
   onOpenSettings,
   quotes = [],
   onRemoveQuote,
@@ -207,10 +250,7 @@ export function Composer({
   /** "Screenshot of this tab" in the + menu. */
   onScreenshot?: () => void;
   onRemoveFile?: (id: string) => void;
-  /**
-   * Voice input: turns a recording into text with the voice model chosen in Settings, or null when none is chosen.
-   * Without it, no microphone button.
-   */
+  /** Kept for backwards compatibility; live speech recognition does not use a transcription model. */
   transcribe?: ((audio: Uint8Array) => Promise<string>) | null;
   /** Opens Settings at Providers (where the voice model is chosen) or Permissions (the microphone). */
   onOpenSettings?: (section: 'providers' | 'permissions') => void;
@@ -237,133 +277,160 @@ export function Composer({
     text: string;
     settings?: 'providers' | 'permissions';
   } | null>(null);
-  const [seconds, setSeconds] = useState(0);
   // The phase is also kept in a ref, so a second press before the microphone opens is seen at once.
   const phase = useRef<VoicePhase>('idle');
   const setPhase = (next: VoicePhase) => {
     phase.current = next;
     setVoice(next);
   };
-  const recorder = useRef<Recorder | null>(null);
+  // Chrome's built-in Web Speech API streams interim/final text directly into the composer.
+  // It avoids recording a complete clip and sending it to a remote transcription model.
+  const recognition = useRef<SpeechRecognitionLike | null>(null);
+  const silenceTimer = useRef<ReturnType<typeof setTimeout> | null>(null);
+  const finalTranscript = useRef('');
+  const interimTranscript = useRef('');
+  const baseText = useRef('');
   const alive = useRef(true);
-  /** The microphone page while it is open, with what to do when it closes. */
-  const permissionPage = useRef<{ onClosed?: (tabId: number) => void } | null>(null);
-  const needsModel = () =>
-    setVoiceNotice({
-      title: 'composer.voiceNeedsModelTitle',
-      text: t('composer.voiceNeedsModel'),
-      settings: 'providers',
-    });
-
-  useEffect(() => {
-    if (voice !== 'recording') return;
-    setSeconds(0);
-    const timer = setInterval(() => setSeconds(s => s + 1), 1000);
-    return () => clearInterval(timer);
-  }, [voice]);
-
-  // A recording, and the wait for the microphone page, end with the panel.
+  const clearSilenceTimer = () => {
+    if (silenceTimer.current) clearTimeout(silenceTimer.current);
+    silenceTimer.current = null;
+  };
   useEffect(() => {
     alive.current = true;
     return () => {
       alive.current = false;
-      recorder.current?.cancel();
-      recorder.current = null;
-      const onClosed = permissionPage.current?.onClosed;
-      if (onClosed) chrome.tabs.onRemoved.removeListener(onClosed);
+      clearSilenceTimer();
+      if (recognition.current) {
+        recognition.current.onresult = null;
+        recognition.current.onend = null;
+        recognition.current.onerror = null;
+        try {
+          recognition.current.stop();
+        } catch {
+          /* already stopped */
+        }
+        recognition.current = null;
+      }
     };
   }, []);
 
-  /**
-   * Stops the recording and sends it to the voice model chosen now; if none is chosen any more, the recording is
-   * dropped. What was said goes into the input, after what is there, for the user to check and send.
-   */
-  const finishRecording = async (): Promise<void> => {
-    const current = recorder.current;
-    if (!current || phase.current !== 'recording') return;
-    recorder.current = null;
-    setPhase('transcribing');
-    try {
-      const audio = await toWav(await current.stop());
-      const send = latest.current.transcribe;
-      if (!send) return needsModel();
-      const said = await send(audio);
-      if (said) setText(before => (before.trim() ? `${before.replace(/\s+$/, '')} ${said}` : said));
-      else setVoiceNotice({ title: 'composer.voiceNothingTitle', text: t('composer.voiceNothing') });
-    } catch (error) {
-      setVoiceNotice({
-        title: 'composer.voiceErrorTitle',
-        text: t('composer.voiceError', { error: (error as Error).message || String(error) }),
-      });
-    } finally {
-      setPhase('idle');
-      input.current?.focus();
-    }
-  };
-
-  /**
-   * Starts a recording when nothing else is going on. The first time, the microphone page asks for access, and a
-   * recording starts when it closes with access given.
-   */
-  const startRecording = async (retried: boolean): Promise<void> => {
-    if (phase.current !== 'idle') return;
-    if (!latest.current.transcribe) return needsModel();
-    setVoiceNotice(null);
-    setPhase('starting');
-    const result = await Recorder.start(() => void latest.current.finish());
-    if (!alive.current) {
-      if (result instanceof Recorder) result.cancel();
-      return;
-    }
-    if (result instanceof Recorder) {
-      recorder.current = result;
-      setPhase('recording');
-      return;
+  const stopLiveRecognition = () => {
+    clearSilenceTimer();
+    const current = recognition.current;
+    recognition.current = null;
+    if (current) {
+      current.onresult = null;
+      current.onend = null;
+      current.onerror = null;
+      try {
+        current.stop();
+      } catch {
+        /* already stopped */
+      }
     }
     setPhase('idle');
-    if (result === 'not-allowed' && !retried) return openPermissionPage();
-    if (result === 'no-microphone')
-      setVoiceNotice({ title: 'composer.voiceNoMicTitle', text: t('composer.voiceNoMic') });
-    else if (result === 'not-allowed')
-      setVoiceNotice({
-        title: 'composer.voiceBlockedTitle',
-        text: t('composer.voiceBlocked'),
-        settings: 'permissions',
-      });
-    else setVoiceNotice({ title: 'composer.voiceCannotRecordTitle', text: t('composer.voiceCannotRecord') });
   };
 
-  const openPermissionPage = async (): Promise<void> => {
-    if (permissionPage.current) return;
-    const waiting: { onClosed?: (tabId: number) => void } = {};
-    permissionPage.current = waiting;
+  const appendTranscript = (interim = '') => {
+    interimTranscript.current = interim.trim();
+    const spoken = [finalTranscript.current.trim(), interimTranscript.current].filter(Boolean).join(' ');
+    setText([baseText.current.trimEnd(), spoken].filter(Boolean).join(baseText.current.trim() ? ' ' : ''));
+  };
+
+  const autoSendVoice = () => {
+    clearSilenceTimer();
+    const spoken = [finalTranscript.current.trim(), interimTranscript.current.trim()].filter(Boolean).join(' ');
+    const message = [baseText.current.trim(), spoken].filter(Boolean).join(baseText.current.trim() ? ' ' : '');
+    stopLiveRecognition();
+    if (message.trim() && model) {
+      setText('');
+      setRecall(null);
+      onSend(message.trim());
+    }
+    input.current?.focus();
+  };
+
+  const scheduleAutoSend = () => {
+    clearSilenceTimer();
+    silenceTimer.current = setTimeout(autoSendVoice, 5000);
+  };
+
+  const startRecording = async (): Promise<void> => {
+    if (phase.current !== 'idle') return;
+    const speechWindow = window as SpeechRecognitionWindow;
+    const SpeechRecognitionCtor = speechWindow.SpeechRecognition || speechWindow.webkitSpeechRecognition;
+    if (!SpeechRecognitionCtor) {
+      setVoiceNotice({
+        title: 'composer.voiceCannotRecordTitle',
+        text: 'Live speech recognition is not supported by this Chrome version.',
+      });
+      return;
+    }
+    setVoiceNotice(null);
+    finalTranscript.current = '';
+    interimTranscript.current = '';
+    baseText.current = text;
+    setPhase('starting');
     try {
-      const page = await chrome.tabs.create({ url: chrome.runtime.getURL('/permission.html') });
-      if (!alive.current) return;
-      waiting.onClosed = tabId => {
-        if (tabId !== page.id) return;
-        chrome.tabs.onRemoved.removeListener(waiting.onClosed!);
-        permissionPage.current = null;
-        void navigator.permissions
-          .query({ name: 'microphone' as PermissionName })
-          .then(p => {
-            if (p.state === 'granted' && alive.current) void latest.current.start(true);
-          })
-          .catch(() => undefined);
+      const instance = new SpeechRecognitionCtor();
+      recognition.current = instance;
+      instance.lang = 'ur-PK';
+      instance.continuous = true;
+      instance.interimResults = true;
+      instance.maxAlternatives = 1;
+      instance.onstart = () => {
+        if (alive.current && recognition.current === instance) setPhase('recording');
       };
-      chrome.tabs.onRemoved.addListener(waiting.onClosed);
-    } catch {
-      permissionPage.current = null;
+      instance.onresult = (event: SpeechRecognitionEventLike) => {
+        if (!alive.current || recognition.current !== instance) return;
+        let interim = '';
+        for (let i = event.resultIndex; i < event.results.length; i += 1) {
+          const result = event.results[i];
+          const transcript = result[0]?.transcript ?? '';
+          if (result.isFinal) finalTranscript.current += (finalTranscript.current ? ' ' : '') + transcript.trim();
+          else interim += transcript;
+        }
+        appendTranscript(interim);
+        if ((finalTranscript.current + interim).trim()) scheduleAutoSend();
+      };
+      instance.onerror = (event: SpeechRecognitionErrorEventLike) => {
+        if (!alive.current || recognition.current !== instance) return;
+        if (event.error !== 'no-speech' && event.error !== 'aborted') {
+          setVoiceNotice({ title: 'composer.voiceErrorTitle', text: `Speech recognition error: ${event.error}` });
+          stopLiveRecognition();
+        }
+      };
+      instance.onend = () => {
+        if (!alive.current || recognition.current !== instance) return;
+        // Chrome can end a continuous recognition session between speech segments; restart while the
+        // user is still active. The five-second silence timer remains authoritative.
+        if (phase.current === 'recording') {
+          try {
+            instance.start();
+          } catch {
+            /* a restart may race Chrome's shutdown */
+          }
+        }
+      };
+      instance.start();
+    } catch (error) {
+      recognition.current = null;
+      setPhase('idle');
+      setVoiceNotice({ title: 'composer.voiceCannotRecordTitle', text: errorMessage(error) });
     }
   };
 
-  /** Voice input: press to record, press again to stop. */
-  const pressMic = () => void (phase.current === 'recording' ? finishRecording() : startRecording(false));
+  /** Tap once to start live dictation; tap again to stop without sending. */
+  const pressMic = () => {
+    if (phase.current === 'recording') {
+      clearSilenceTimer();
+      stopLiveRecognition();
+      input.current?.focus();
+    } else {
+      void startRecording();
+    }
+  };
 
-  // Callbacks that outlive this render (a recording that ends by itself, the microphone page closing) use what is
-  // current then.
-  const latest = useRef({ transcribe, finish: finishRecording, start: startRecording });
-  latest.current = { transcribe, finish: finishRecording, start: startRecording };
   // Files go with a new message; a queued message carries text only.
   const canAttach = !!onAttach && !active && !noModel;
   // A full message takes no more files until one is removed; a drop or paste then says so.
@@ -607,42 +674,18 @@ export function Composer({
             onReasoning={next => onReasoning?.(next)}
           />
           <span className="flex-1" />
-          {transcribe !== undefined ? (
-            <>
-              {voice === 'recording' ? (
-                <span className="shrink-0 text-xs tabular-nums text-red-600 dark:text-red-300" aria-hidden="true">
-                  {Math.floor(seconds / 60)}:{String(seconds % 60).padStart(2, '0')}
-                </span>
-              ) : null}
-              <button
-                type="button"
-                aria-label={t(
-                  voice === 'recording'
-                    ? 'composer.voiceStop'
-                    : voice === 'transcribing'
-                      ? 'composer.voiceTranscribing'
-                      : 'composer.voice',
-                )}
-                aria-pressed={voice === 'recording'}
-                aria-busy={voice === 'transcribing'}
-                title={t(
-                  voice === 'recording'
-                    ? 'composer.voiceStop'
-                    : voice === 'transcribing'
-                      ? 'composer.voiceTranscribing'
-                      : 'composer.voice',
-                )}
-                disabled={noModel}
-                className={`flex size-7 shrink-0 items-center justify-center rounded-lg transition-colors disabled:opacity-40 disabled:hover:bg-transparent ${voice === 'recording' ? 'animate-pulse bg-red-50 text-red-600 dark:bg-red-950 dark:text-red-300' : 'text-nb-muted hover:bg-nb-surface hover:text-nb-fg'}`}
-                onClick={pressMic}>
-                {voice === 'transcribing' ? (
-                  <SpinnerIcon size={15} className="text-nb-link motion-safe:animate-spin" />
-                ) : (
-                  <MicIcon size={17} />
-                )}
-              </button>
-            </>
-          ) : null}
+          <>
+            <button
+              type="button"
+              aria-label={t(voice === 'recording' ? 'composer.voiceStop' : 'composer.voice')}
+              aria-pressed={voice === 'recording'}
+              title={t(voice === 'recording' ? 'composer.voiceStop' : 'composer.voice')}
+              disabled={noModel}
+              className={`flex size-7 shrink-0 items-center justify-center rounded-lg transition-colors disabled:opacity-40 disabled:hover:bg-transparent ${voice === 'recording' ? 'animate-pulse bg-red-50 text-red-600 dark:bg-red-950 dark:text-red-300' : 'text-nb-muted hover:bg-nb-surface hover:text-nb-fg'}`}
+              onClick={pressMic}>
+              <MicIcon size={17} />
+            </button>
+          </>
           {active ? (
             <button
               type="button"
