@@ -260,7 +260,11 @@ export function Composer({
         recognition.current.onresult = null;
         recognition.current.onend = null;
         recognition.current.onerror = null;
-        try { recognition.current.stop(); } catch { /* already stopped */ }
+        try {
+          recognition.current.stop();
+        } catch {
+          /* already stopped */
+        }
         recognition.current = null;
       }
     };
@@ -274,7 +278,11 @@ export function Composer({
       current.onresult = null;
       current.onend = null;
       current.onerror = null;
-      try { current.stop(); } catch { /* already stopped */ }
+      try {
+        current.stop();
+      } catch {
+        /* already stopped */
+      }
     }
     setPhase('idle');
   };
@@ -307,7 +315,10 @@ export function Composer({
     if (phase.current !== 'idle') return;
     const SpeechRecognitionCtor = (window as any).SpeechRecognition || (window as any).webkitSpeechRecognition;
     if (!SpeechRecognitionCtor) {
-      setVoiceNotice({ title: 'composer.voiceCannotRecordTitle', text: 'Live speech recognition is not supported by this Chrome version.' });
+      setVoiceNotice({
+        title: 'composer.voiceCannotRecordTitle',
+        text: 'Live speech recognition is not supported by this Chrome version.',
+      });
       return;
     }
     setVoiceNotice(null);
@@ -349,7 +360,11 @@ export function Composer({
         // Chrome can end a continuous recognition session between speech segments; restart while the
         // user is still active. The five-second silence timer remains authoritative.
         if (phase.current === 'recording') {
-          try { instance.start(); } catch { /* a restart may race Chrome's shutdown */ }
+          try {
+            instance.start();
+          } catch {
+            /* a restart may race Chrome's shutdown */
+          }
         }
       };
       instance.start();
@@ -615,24 +630,16 @@ export function Composer({
           />
           <span className="flex-1" />
           <>
-              <button
-                type="button"
-                aria-label={t(
-                  voice === 'recording'
-                    ? 'composer.voiceStop'
-                    : 'composer.voice',
-                )}
-                aria-pressed={voice === 'recording'}
-                title={t(
-                  voice === 'recording'
-                    ? 'composer.voiceStop'
-                    : 'composer.voice',
-                )}
-                disabled={noModel}
-                className={`flex size-7 shrink-0 items-center justify-center rounded-lg transition-colors disabled:opacity-40 disabled:hover:bg-transparent ${voice === 'recording' ? 'animate-pulse bg-red-50 text-red-600 dark:bg-red-950 dark:text-red-300' : 'text-nb-muted hover:bg-nb-surface hover:text-nb-fg'}`}
-                onClick={pressMic}>
-                <MicIcon size={17} />
-              </button>
+            <button
+              type="button"
+              aria-label={t(voice === 'recording' ? 'composer.voiceStop' : 'composer.voice')}
+              aria-pressed={voice === 'recording'}
+              title={t(voice === 'recording' ? 'composer.voiceStop' : 'composer.voice')}
+              disabled={noModel}
+              className={`flex size-7 shrink-0 items-center justify-center rounded-lg transition-colors disabled:opacity-40 disabled:hover:bg-transparent ${voice === 'recording' ? 'animate-pulse bg-red-50 text-red-600 dark:bg-red-950 dark:text-red-300' : 'text-nb-muted hover:bg-nb-surface hover:text-nb-fg'}`}
+              onClick={pressMic}>
+              <MicIcon size={17} />
+            </button>
           </>
           {active ? (
             <button
